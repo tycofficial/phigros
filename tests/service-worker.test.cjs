@@ -10,14 +10,16 @@ function runtime(network=async()=>new Response('network'),overrides={}){
     return {async match(req){return entries.get(keyFor(req))?.clone();},async put(req,res){entries.set(keyFor(req),res);},async keys(){keysCalls++;return [...entries.keys()];},async delete(req){return entries.delete(keyFor(req));}};
   }};
   const context=vm.createContext({URL,Response,Headers,AbortController,setTimeout,clearTimeout,console,caches,Date,
-    self:{location:{origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,clients:{claim(){}},skipWaiting(){}},
+    self:{location:new URL('https://example.test/phigros/sw.js'),addEventListener:(name,fn)=>handlers[name]=fn,clients:{claim(){}},skipWaiting(){}},
     fetch:async(req,opts)=>{calls++;return network(req,opts);},...overrides});
   vm.runInContext(fs.readFileSync('sw.js','utf8'),context);
   const codeName=vm.runInContext('APP_CACHE',context);
   const req=(path,{range,mode='same-origin'}={})=>({method:'GET',url:'https://example.test'+path,mode,headers:new Headers(range?{Range:range}:{})});
   function dispatch(request){let response;const pending=[];handlers.fetch({request,respondWith:p=>response=p,waitUntil:p=>pending.push(p)});return {response:Promise.resolve(response),settled:Promise.resolve(response).then(()=>Promise.all(pending),()=>Promise.allSettled(pending))};}
   async function fetch(request){const event=dispatch(request),result=await event.response;await event.settled;return result;}
-  return {fetch,dispatch,req,caches,name,codeName,get calls(){return calls;},get keysCalls(){return keysCalls;}};
+  const entry=(text,version=vm.runInContext('RUNTIME',context))=>
+    '<script id="phiBuildMetadata" type="application/json">'+JSON.stringify({runtime:version})+'</script>'+text;
+  return {fetch,dispatch,req,caches,name,codeName,entry,get calls(){return calls;},get keysCalls(){return keysCalls;}};
 }
 test('repeat code loads use the current build cache and avoid another network trip',async()=>{
   const r=runtime();await r.fetch(r.req('/phigros/js/app.js?v=3'));await r.fetch(r.req('/phigros/js/app.js?v=3'));
@@ -58,9 +60,9 @@ test('network partial responses never poison the full audio cache',async()=>{
   const cache=await r.caches.open(r.name);assert.equal(await cache.match(r.req('/phigros/assets/song.m4a')),undefined);
 });
 test('navigation checks the network but falls back to the cached page during an outage',async()=>{
-  let offline=false;const r=runtime(async()=>{if(offline)throw Error('offline');return new Response('page');});
+  let offline=false;const r=runtime(async()=>{if(offline)throw Error('offline');return new Response(r.entry('page'));});
   const req=r.req('/phigros/',{mode:'navigate'});await r.fetch(req);offline=true;
-  assert.equal(await (await r.fetch(req)).text(),'page');assert.equal(r.calls,2);
+  assert.equal(await (await r.fetch(req)).text(),r.entry('page'));assert.equal(r.calls,2);
 });
 test('a batch of skin requests runs one cache maintenance sweep',async()=>{
   const r=runtime();await Promise.all([1,2,3,4].map(i=>r.fetch(r.req('/phigros/assets/skin/'+i+'.webp'))));
@@ -78,7 +80,7 @@ test('a slow entry request returns the cached page promptly and still updates it
   let finish,fail,second=false;const timers=[];
   const later=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
   const r=runtime(async(_req,opts)=>{
-    if(!second)return new Response('previous');
+    if(!second)return new Response(r.entry('previous'));
     opts.signal?.addEventListener('abort',()=>fail(new DOMException('aborted','AbortError')),{once:true});
     return later;
   },{setTimeout:fn=>{timers.push(fn);return fn;},clearTimeout(){}});
@@ -86,8 +88,19 @@ test('a slow entry request returns the cached page promptly and still updates it
   await r.fetch(request);second=true;
   const event=r.dispatch(request);await new Promise(setImmediate);
   assert.equal(timers.length,1);timers[0]();
-  assert.equal(await (await event.response).text(),'previous');
-  finish(new Response('new release'));await event.settled;
+  assert.equal(await (await event.response).text(),r.entry('previous'));
+  finish(new Response(r.entry('updated')));await event.settled;
   const cache=await r.caches.open(r.codeName);
-  assert.equal(await (await cache.match(request)).text(),'new release');
+  assert.equal(await (await cache.match(request)).text(),r.entry('updated'));
+});
+
+test('an incompatible online entry cannot replace the current offline shell',async()=>{
+  let next=false;
+  const r=runtime(async()=>new Response(next?r.entry('next','other-build'):r.entry('installed')));
+  const request=r.req('/phigros/',{mode:'navigate'});
+  await r.fetch(request);
+  next=true;
+  await r.fetch(request);
+  const cache=await r.caches.open(r.codeName);
+  assert.equal(await (await cache.match(request)).text(),r.entry('installed'));
 });

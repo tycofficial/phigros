@@ -6,7 +6,7 @@
   for(const [name,path] of [['PhiPerformance','performance-policy.js'],['PhiLoadingPresentation','loading-presentation.js']]){
     if(globalThis[name])continue;
     await new Promise((resolve,reject)=>{
-      const script=document.createElement('script');script.src='./js/'+path+'?v=4.0.1.2-pages-42';
+      const script=document.createElement('script');script.src='./js/'+path+'?v=4.0.1.2-pages-43';
       script.onload=()=>globalThis[name]?resolve():reject(Error('组件未初始化：'+path));
       script.onerror=()=>reject(Error('组件加载失败，请刷新页面：'+path));document.head.appendChild(script);
     });
@@ -30,11 +30,17 @@
    * Builder 与独立游戏均从同一份 Runtime 模板生成，避免版本漂移。
    */
   const PHI_VERSIONS = Object.freeze({
-    runtime: "4.0.1.2-pages-42",
+    runtime: "4.0.1.2-pages-43",
     parser: "9.0-native-sus",
-    renderEngine: "38.3-safari-caption-baseline",
-    buildTimestamp: "2026-11-04T11:27:12Z",
-    coreSha256: "dcae237af6ee34b393b4ceea31605c87aaf0d0b737c95da89cc12e9cd5dbe677",
+    renderEngine: "38.4-indexed-holds",
+    buildTimestamp: "2026-12-02T13:40:08Z",
+    get coreSha256() {
+      try {
+        const meta = JSON.parse(document.getElementById("phiBuildMetadata").textContent);
+        if (meta.runtime === this.runtime) return meta.coreSha256;
+      } catch {}
+      return "unknown";
+    },
   });
   const PHI_SECURITY_LIMITS = Object.freeze({
     maxArchiveDepth: 4,
@@ -3686,8 +3692,9 @@ function withTimeout(promise, ms, message = "操作超时") {
     u = clamp(u, 0, 1);
     if (!e?._phiFastCompiled) compileEventFastFields(e);
     if (e?._bezierEnabledN) return cubicBezierProgress(e.bezierPoints, u);
-    const id = e?._easeIdN || 1,
-      left = Number.isFinite(e?._easeLeftN) ? e._easeLeftN : 0,
+    const id = e?._easeIdN || 1;
+    if (id === 1) return u;
+    const left = Number.isFinite(e?._easeLeftN) ? e._easeLeftN : 0,
       right = Number.isFinite(e?._easeRightN) ? e._easeRightN : 1;
     if (!(right > left)) return ease(id, u);
     const a = ease(id, left),
@@ -3790,7 +3797,7 @@ function withTimeout(promise, ms, message = "操作超时") {
       en = e._etN,
       a = e._aN,
       b = e._bN;
-    if (time >= en) return b;
+    if (time >= en || a === b) return b;
     const u = en === st ? 1 : (time - st) / (en - st);
     return a + (b - a) * eventEaseValue(e, u);
   }
@@ -10661,7 +10668,7 @@ function withTimeout(promise, ms, message = "操作超时") {
         bandMaps: new Map(),
         groups: [],
         persistent: [],
-        holds: [],
+        holdBlocks: [],
         maxExtent: Math.max(8, this.noteWidth * 1.5),
       }));
       let persistentCount = 0;
@@ -10679,10 +10686,27 @@ function withTimeout(promise, ms, message = "操作超时") {
         target.maxExtent = Math.max(target.maxExtent, Math.hypot(artW, artH) * 0.72 + 4);
         if (n.type === 3) {
           const endKey = (this.chart.kind === "pgr" ? Number(n.floor) + Math.max(0,n.end-n.time)*Math.abs(Number(n.sourceSpeed)||0) : Number(n.endFloor ?? n.floor)) + shift;
-          n._renderStartKey = key;
-          n._renderEndKey = endKey;
-          n._renderAbsSpeed = speed;
-          target.holds.push(item);
+          n._renderMinKey = Math.min(key, endKey);
+          n._renderMaxKey = Math.max(key, endKey);
+          n._renderAbsSpeed = Math.max(1e-9, speed || 0);
+          // Keep chart order for overlapping ribbons. A block can be skipped
+          // only when neither its lifetime nor its entire floor range is visible.
+          const blocks = target.holdBlocks;
+          let block = blocks[blocks.length - 1];
+          if (!block || block.items.length === 32) {
+            block = { items: [], firstTime: Infinity, lastEnd: -Infinity,
+              minKey: Infinity, maxKey: -Infinity, minSpeed: Infinity };
+            blocks.push(block);
+          }
+          block.items.push(item);
+          block.firstTime = Math.min(block.firstTime, n.time);
+          block.lastEnd = Math.max(block.lastEnd, Number(n.end || n.time));
+          if (Number.isFinite(n._renderMinKey)) {
+            block.minKey = Math.min(block.minKey, n._renderMinKey);
+            block.maxKey = Math.max(block.maxKey, n._renderMaxKey);
+            block.minSpeed = Math.min(block.minSpeed, n._renderAbsSpeed);
+          }
+          persistentCount++;
           continue;
         }
         let bandMin = 0;
@@ -10716,7 +10740,7 @@ function withTimeout(promise, ms, message = "操作超时") {
         target.bandMaps = null;
       }
       this.spatialRenderIndex = lineIndex;
-      this.renderIndexPersistent = persistentCount + lineIndex.reduce((sum, line) => sum + line.holds.length, 0);
+      this.renderIndexPersistent = persistentCount;
       this.completeRenderLayers = null;
       this.completeRenderBucket = null;
       this.renderBuckets = [];
@@ -10737,7 +10761,7 @@ function withTimeout(promise, ms, message = "操作超时") {
       let candidates = 0;
       for (let lineId = 0; lineId < index.length; lineId++) {
         const source = index[lineId], ls = this.frameLines[lineId];
-        if (!source || !ls) continue;
+        if (!source || !ls || !(source.groups.length || source.persistent.length || source.holdBlocks.length)) continue;
         const farX = Math.max(Math.abs(ls.cx - vis.left), Math.abs(ls.cx - vis.right)),
           farY = Math.max(Math.abs(ls.cy - vis.top), Math.abs(ls.cy - vis.bottom)),
           rawLimit = (Math.hypot(farX, farY) + source.maxExtent) / worldUnit + HYPER120_SPATIAL_MARGIN;
@@ -10764,22 +10788,21 @@ function withTimeout(promise, ms, message = "操作超时") {
           layers[n.type].push(item);
           candidates++;
         }
-        for (let i = 0; i < source.holds.length; i++) {
-          const item = source.holds[i], n = item.n,
-            end = Number(n.end || n.time),
-            speed = Math.max(1e-9, Number(n._renderAbsSpeed) || 0),
-            span = rawLimit / speed,
-            startKey = Number(n._renderStartKey),
-            endKey = Number(n._renderEndKey),
-            minKey = Math.min(startKey, endKey),
-            maxKey = Math.max(startKey, endKey),
-            active = t >= n.time - 1e-6 && t < end + NOTE_FADEOUT_TIME,
-            floorVisible = Number.isFinite(minKey) && minKey <= ls.cur + span && maxKey >= ls.cur - span;
-          if (n.state === 1 && t >= end) continue;
-          if (n.fake && t >= end) continue;
-          if (!active && !floorVisible) continue;
-          layers[3].push(item);
-          candidates++;
+        for (const block of source.holdBlocks) {
+          const blockSpan = rawLimit / block.minSpeed;
+          if ((t < block.firstTime - 1e-6 || t >= block.lastEnd + NOTE_FADEOUT_TIME) &&
+              (block.minKey > ls.cur + blockSpan || block.maxKey < ls.cur - blockSpan)) continue;
+          for (const item of block.items) {
+            const n = item.n, end = Number(n.end || n.time);
+            if ((n.state === 1 || n.fake) && t >= end) continue;
+            const active = t >= n.time - 1e-6 && t < end + NOTE_FADEOUT_TIME,
+              span = rawLimit / n._renderAbsSpeed,
+              floorVisible = Number.isFinite(n._renderMinKey) &&
+                n._renderMinKey <= ls.cur + span && n._renderMaxKey >= ls.cur - span;
+            if (!active && !floorVisible) continue;
+            layers[3].push(item);
+            candidates++;
+          }
         }
       }
       this.metricsIndexedCandidates = candidates;
