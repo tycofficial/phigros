@@ -1,0 +1,2 @@
+# The release manifest verifies the exact bytes served by a checkout.
+/assets/packs/core/info.yml text eol=lf

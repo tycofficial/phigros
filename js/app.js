@@ -3436,6 +3436,11 @@ function withTimeout(promise, ms, message = "操作超时") {
           bg = backgroundCandidates[0] || null;
         if (!bg && backgroundCandidates.length > 1)
           throw new Error("谱面包中存在多个候选曲绘；请在 info.yml / info.json 中为该谱面明确指定 illustration");
+        const canonical = canonicalChartText(item.text);
+        if (item.sniff.kind === 'pgr') {
+          const recognized = await globalThis.PhiCatalogRuntime?.recognizeChart?.(canonical, sha256Text);
+          if (recognized) Object.assign(meta, recognized);
+        }
         const name = String(meta.name || innermostArchiveSongName(sourceName, chartFile.name)),
           probe = { name, sourceName, chartFileName: chartFile.name, meta, notes: parsed.noteCount },
           hint = officialDifficultyHint(probe);
@@ -3466,7 +3471,7 @@ function withTimeout(promise, ms, message = "操作超时") {
             return SHADER_EXT.test(file.name) && extraText.toLowerCase().includes(leaf);
           }).map((file) => ({ name: file.name, blob: file.blob })),
           supplementalFiles = [],
-          chartContentId = `chart:${await sha256Text(item.sniff.kind + "\0" + canonicalChartText(item.text) + "\0" + audioHash)}`;
+          chartContentId = `chart:${await sha256Text(item.sniff.kind + "\0" + canonical + "\0" + audioHash)}`;
         records.push({
           id: chartContentId, chartContentId, name, sourceName, chartFileName: chartFile.name, parser: item.sniff.kind,
           chartText: item.text, extraText, audioBlob: audio.blob, audioName: audio.name, audioHash,
@@ -5607,6 +5612,9 @@ function withTimeout(promise, ms, message = "操作超时") {
       }
     }
 
+    if (publishOptions?.releaseSongId && staged.length && !staged.some(record => record.meta.releaseSongId === publishOptions.releaseSongId)) {
+      errors.push('所选文件中没有这首曲目对应的 4.1.0.1 原版 JSON 谱面。自制谱可从“本地导入”添加。');
+    }
     if (publishOptions?.stageOnly)
       return { records: errors.length ? [] : staged, errors, discovered };
 
@@ -6564,28 +6572,38 @@ function withTimeout(promise, ms, message = "操作超时") {
   function catalogMatchesCollection(item,id) {
     if(id==='all')return true;
     if(id==='local')return !item.builtin;
+    const meta=(item.entry||item.record||item).meta;
+    if(id==='release-4.1')return !!meta?.releaseSongId;
+    if(!item.builtin&&meta?.releaseSongId)return meta.collectionId===id;
     return !!item.builtin&&catalogCollectionFor(item.entry||item.record||item).id===id;
   }
   // End collection policy.
   let libraryCollectionId='all', libraryLocalSongCount=null;
   function libraryCollectionTitle() {
+    if(libraryCollectionId==='release-4.1')return '4.1.0.1 更新曲目';
     return libraryCollectionId==='all'?'全部歌曲':libraryCollectionId==='local'?'本地导入':catalogCollections(BUILTIN_PACKS).find(group=>group.id===libraryCollectionId)?.title||'曲目';
   }
   function renderCollectionNavigation() {
     const host=$('#refCatalogGroups');if(!host)return;
     host.replaceChildren();
     const groups=catalogCollections(BUILTIN_PACKS);
-    const allCount=new Set(BUILTIN_PACKS.map(record=>String(record.audioHash||record.name||record.id))).size;
+    const builtinSongs=new Set(BUILTIN_PACKS.map(record=>String(record.audioHash||record.name||record.id)));
+    for(const song of globalThis.PhiCatalogRuntime?.releaseSongs||[]){
+      if(builtinSongs.has('reference-song:'+song.id))continue;
+      const group=groups.find(collection=>collection.id===song.collectionId);
+      if(group)group.songs++;
+    }
+    const allCount=builtinSongs.size;
     const summary=$('#refCatalogSummary');if(summary)summary.textContent=`${allCount} 首内置曲目 · ${BUILTIN_PACKS.length} 个难度`;
-    for(const group of [...groups,{id:'local',title:'本地导入',songs:libraryLocalSongCount}]){
+    for(const group of [{id:'release-4.1',title:'4.1.0.1 更新曲目',caption:'2 首新曲 · 1 个新增难度'}, ...groups,{id:'local',title:'本地导入',songs:libraryLocalSongCount}]){
       const button=document.createElement('button'),title=document.createElement('strong'),count=document.createElement('small');
       button.type='button';button.className='refCollectionCard catalogGroup';button.dataset.collection=group.id;
-      title.textContent=group.title;count.textContent=group.songs==null?'浏览已导入谱面':`${group.songs} 首曲目`;
+      title.textContent=group.title;count.textContent=group.caption||(group.songs==null?'浏览已导入谱面':`${group.songs} 首曲目`);
       button.append(title,count);button.onclick=()=>referenceEnterLibrary(group.id);host.append(button);
     }
   }
   function setLibraryCollection(id='all') {
-    const valid=id==='all'||id==='local'||catalogCollections(BUILTIN_PACKS).some(group=>group.id===id);
+    const valid=id==='all'||id==='local'||id==='release-4.1'||catalogCollections(BUILTIN_PACKS).some(group=>group.id===id);
     libraryCollectionId=valid?id:'all';
     librarySearchQuery='';
     const search=$('#librarySearch');if(search)search.value='';
@@ -6607,6 +6625,28 @@ function withTimeout(promise, ms, message = "操作超时") {
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+  }
+  function releaseImportButton(song, missingTiers) {
+    const button=document.createElement('button'), title=document.createElement('strong'), info=document.createElement('small');
+    button.type='button';
+    button.className='releaseChartImport';
+    button.dataset.releaseSong=song.id;
+    title.textContent=song.name;
+    info.textContent=`${song.composer} · ${missingTiers.join(' / ')} · 导入谱面和音乐`;
+    button.append(title,info);
+    button.onclick=()=>{
+      const input=$('#chartInput').cloneNode(false);
+      input.removeAttribute('id');
+      document.body.append(input);
+      input.oncancel=()=>input.remove();
+      input.onchange=async()=>{
+        try { await importChartFiles(input.files, {releaseSongId:song.id}); }
+        catch(error){toast(`导入失败：${error.message||error}`,true,8000);}
+        finally{input.remove();}
+      };
+      input.click();
+    };
+    return button;
   }
   function cleanGameplaySongName(value) {
     return String(value || "")
@@ -7168,7 +7208,7 @@ function withTimeout(promise, ms, message = "操作超时") {
     if (token !== libraryRenderToken) return;
     total = keys.length;
     status(false);
-    const localSongs=new Set();
+    const localSongs=new Set(), installedReleaseTiers=new Map();
     for (let i = 0; i < keys.length; i++) {
       if (token !== libraryRenderToken) return;
       const id = keys[i];
@@ -7183,6 +7223,11 @@ function withTimeout(promise, ms, message = "操作超时") {
           await dbPutChartSummary(summary);
         }
         localSongs.add(String(summary.audioHash||normalizedSongName(summary.name)||summary.id));
+        const releaseId=summary.meta?.releaseSongId;
+        if(releaseId){
+          if(!installedReleaseTiers.has(releaseId))installedReleaseTiers.set(releaseId,new Set());
+          installedReleaseTiers.get(releaseId).add(summary.meta.difficultyClass);
+        }
         if(catalogMatchesCollection({builtin:false,record:summary},libraryCollectionId)){
           const group = groupForItem({ builtin: false, record: summary });
           renderGroup(group, true);
@@ -7196,6 +7241,13 @@ function withTimeout(promise, ms, message = "操作超时") {
         await new Promise((resolve) => setTimeout(resolve, 0));
     }
     if (token !== libraryRenderToken) return;
+    for(const song of globalThis.PhiCatalogRuntime?.releaseSongs||[]){
+      if(!['all','release-4.1',song.collectionId].includes(libraryCollectionId))continue;
+      const missing=Object.keys(song.tiers).filter(tier=>!installedReleaseTiers.get(song.id)?.has(tier));
+      if(!missing.length||!`${song.name} ${song.composer} ${missing.join(' ')}`.toLowerCase().includes(q))continue;
+      list.append(releaseImportButton(song,missing));
+      if(!nameGroups.get(normalizedSongName(song.name))?.rendered)visibleGroups++;
+    }
     status(true);
     libraryLocalSongCount=localSongs.size;renderCollectionNavigation();
     if(!visibleGroups){

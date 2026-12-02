@@ -31,6 +31,24 @@ test('a server ignoring Range produces one full download without parallel duplic
   let calls=0;const media=runtime(async()=>{calls++;return new Response(data);});
   assert.deepEqual(Buffer.from(await media.download('./music')),Buffer.from(data));assert.equal(calls,1);
 });
+test('a complete response with the wrong resource length fails without retrying',async()=>{
+  for(const size of [193,180]){
+    let calls=0;
+    const media=runtime(async()=>{
+      calls++;
+      return new Response(new Uint8Array(size),{headers:{'Content-Length':String(size)}});
+    });
+    await assert.rejects(media.download('./skin/info.yml',{expectedSize:185}),/资源长度与清单不一致/);
+    assert.equal(calls,1);
+  }
+});
+test('a short body on an interrupted response can still be retried',async()=>{
+  let calls=0;
+  const media=runtime(async()=>new Response(new Uint8Array(++calls===1?12:185),{headers:{'Content-Length':'185'}}),
+    {setTimeout:fn=>setTimeout(fn,0)});
+  assert.equal((await media.download('./skin/info.yml',{expectedSize:185})).length,185);
+  assert.equal(calls,2);
+});
 test('transparent HTTP compression does not mistake encoded Content-Length for decoded bytes',async()=>{
   let calls=0;const media=runtime(async()=>{
     calls++;return new Response('long decoded response',{headers:{'Content-Length':'5','Content-Encoding':'gzip'}});
