@@ -127,10 +127,15 @@ test('The Chariot → phase 1 death → 321 unlock → 4-second stutter → visi
 });
 
 test('cancel during deferred chart preparation stops a late engine without reviving the session',async()=>{
-  const gate=deferred(),h=harness({startSong:()=>gate.promise});
-  const beginning=h.runtime.begin(entry('luminescence'));await flush();
+  const gate=deferred(),started=deferred();
+  const h=harness({startSong:()=>{started.resolve();return gate.promise;}});
+  const beginning=h.runtime.begin(entry('luminescence'));
+  await started.promise;
   const id=h.runtime.current.id;h.runtime.cancel();assert.ok(h.cancelled.includes(id));
-  gate.resolve();assert.equal(await beginning,false);
+  assert.equal(await beginning,false,'cancellation releases the caller before the loader finishes');
+  gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.tracks.length,1,'the delayed engine actually started');
   assert.equal(h.engine,null);assert.equal(h.runtime.current,null);assert.equal(h.exitCount,1);
   assert.ok(h.stops.filter(value=>value===id).length>=2);assert.deepEqual(h.errors,[]);
 });
