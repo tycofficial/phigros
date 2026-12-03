@@ -50,8 +50,14 @@ jobs:
               page.on('console',m=>{if(m.type()==='error')console.log('console error',m.text().slice(0,250));});
               page.on('pageerror',e=>console.log('pageerror',e.message));
               page.on('requestfailed',r=>console.log('requestfailed',r.url(),r.failure()));
+              async function waitForState(predicate,arg){
+                const limit=Date.now()+60000;
+                while(Date.now()<limit){if(await page.evaluate(predicate,arg))return;await new Promise(resolve=>setTimeout(resolve,150));}
+                throw Error('Timed out waiting for '+predicate);
+              }
               await page.goto(base,{waitUntil:'domcontentloaded'});
-              await page.waitForFunction(async old=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-43')&&navigator.serviceWorker.controller&&(await caches.keys()).includes(old),old);
+              await waitForState(async old=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-43')&&navigator.serviceWorker.controller&&(await caches.keys()).includes(old),old);
+              console.log('Activated catalog shell',await page.evaluate(()=>caches.keys()));
               await page.evaluate(async media=>{const cache=await caches.open(media);await cache.put('./qa-media-sentinel',new Response('preserved'));localStorage.setItem('qa-upgrade','preserved');},media);
               deploy('e1333afea08685e608ce0af9a82bfef4f99438db');
               await page.evaluate(async()=>{
@@ -60,7 +66,13 @@ jobs:
                 const reg=await navigator.serviceWorker.ready;await reg.update();
                 if(navigator.serviceWorker.controller===before)await replaced;
               });
-              await page.waitForFunction(async({old,fresh})=>{const keys=await caches.keys();return keys.includes(fresh)&&!keys.includes(old);},{old,fresh},{timeout:60000});
+              await waitForState(async({old,fresh})=>{
+                const keys=await caches.keys();
+                if(!keys.includes(fresh)||keys.includes(old))return false;
+                const entry=await (await caches.open(fresh)).match(location.href);
+                return !!entry&&(await entry.text()).includes('4.0.1.2-pages-44')&&(await navigator.serviceWorker.ready).active?.state==='activated';
+              },{old,fresh});
+              console.log('Activated frame shell',await page.evaluate(()=>caches.keys()));
               await context.setOffline(true);
               const response=await page.reload({waitUntil:'domcontentloaded'});
               assert(response.fromServiceWorker());
