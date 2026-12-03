@@ -1,0 +1,56 @@
+name: Verify new song imports
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-import.yml'
+      - 'index.html'
+      - 'sw.js'
+      - 'js/app.js'
+      - 'js/catalog-runtime.js'
+      - 'js/resource-transfer.js'
+      - 'css/catalog.css'
+      - 'tests/release-import-browser.cjs'
+      - 'tests/prepare-release-import.py'
+      - 'tests/resource-transfer.test.cjs'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            js
+            css
+            tests
+            workers
+            assets/opening
+            assets/images
+            assets/ui
+            assets/packs
+            assets/meta
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify resource downloads
+        run: node --test tests/resource-transfer.test.cjs
+      - name: Prepare browser and local chart fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/release-browser" --no-save --package-lock=false playwright-core@1.62.1
+          node "$RUNNER_TEMP/release-browser/node_modules/playwright-core/cli.js" install --with-deps chromium
+          python3 tests/prepare-release-import.py "$RUNNER_TEMP/charts"
+      - name: Import all eight difficulties and play each song
+        run: |
+          python3 -m http.server 4180 --bind 127.0.0.1 > "$RUNNER_TEMP/server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:4180/ --output /dev/null
+          export NODE_PATH="$RUNNER_TEMP/release-browser/node_modules"
+          node tests/release-import-browser.cjs http://127.0.0.1:4180/ "$RUNNER_TEMP/charts"

@@ -1,4 +1,4 @@
-# The resource manifest records exact byte lengths and hashes for static assets.
-assets/** -text
-# This checksum is published in the entry HTML.
-js/app.js text eol=lf
+# The release manifest verifies the exact bytes served by a checkout.
+/assets/packs/core/info.yml text eol=lf
+# The entry metadata includes the SHA-256 of the shipped application.
+/js/app.js text eol=lf
