@@ -4,12 +4,15 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release-import.yml'
+      - 'index.html'
+      - 'sw.js'
       - 'js/app.js'
       - 'js/catalog-runtime.js'
       - 'js/resource-transfer.js'
       - 'css/catalog.css'
       - 'tests/release-import-browser.cjs'
       - 'tests/prepare-release-import.py'
+      - 'tests/resource-transfer.test.cjs'
       - '.gitattributes'
   workflow_dispatch:
 

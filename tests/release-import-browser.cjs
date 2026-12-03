@@ -23,7 +23,7 @@ function filesFor(id, tiers) {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
     args:['--autoplay-policy=no-user-gesture-required','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   try {
-    const context = await browser.newContext({viewport:{width:1280, height:720}, serviceWorkers:'block'});
+    const context = await browser.newContext({viewport:{width:1280, height:720}, serviceWorkers:'allow'});
     const page = await context.newPage();
     page.setDefaultTimeout(90000);
     page.on('pageerror', error => console.error('Page error:', error.message));
@@ -48,6 +48,24 @@ function filesFor(id, tiers) {
       console.log(id, path.basename(files[0]), expectedText);
     }
     await openUpdates();
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    const shell = await page.evaluate(async () => {
+      const runtime = JSON.parse(document.getElementById('phiBuildMetadata').textContent).runtime;
+      const cacheName = 'tycphigros-app-' + runtime.slice(runtime.indexOf('pages-'));
+      const present = await caches.has(cacheName);
+      const cache = await caches.open(cacheName);
+      const urls = new Set([location.href, new URL('index.html', location.href).href]);
+      for (const element of document.querySelectorAll('script[src],link[rel="stylesheet"],link[as="script"]')) {
+        const url = new URL(element.src || element.href);
+        if (url.origin === location.origin) urls.add(url.href);
+      }
+      const missing = [];
+      for (const url of urls) if (!(await cache.match(url))) missing.push(url);
+      return {present, cacheName, missing, count:urls.size};
+    });
+    assert(shell.present, shell.cacheName);
+    assert.deepEqual(shell.missing, []);
+    console.log(shell.cacheName, 'contains all', shell.count, 'entry and code URLs');
     assert.equal(await page.locator('#chartList .releaseChartImport').count(), 3);
     await upload(songs[0][0], filesFor(songs[1][0], ['EZ']), '成功导入：0');
     assert.equal(await page.locator('#chartList .card').count(), 0);
@@ -75,11 +93,20 @@ function filesFor(id, tiers) {
         })));
         throw error;
       });
-      console.log(name, tier, 'running with', await page.evaluate(() => __phiEngine.total), 'notes');
+      const notes = await page.evaluate(() => __phiEngine.total);
+      assert.equal(notes, {STARGAZERS:1908, OMG:951, 'Inverted World':1074}[name]);
+      console.log(name, tier, 'running with', notes, 'notes');
       await openUpdates();
     }
     await page.waitForFunction(() => document.querySelectorAll('#chartList .card').length === 3);
     assert.equal(await page.locator('[data-release-song]').count(), 0);
+    for (const [, name, tiers] of songs) {
+      await page.getByRole('button', {name, exact:true}).and(page.locator('#chartList .card')).click();
+      const persisted = await page.locator('#libraryFocusDifficulty [data-tier]').evaluateAll(
+        buttons => buttons.map(button => button.dataset.tier)
+      );
+      assert.deepEqual(persisted.sort(), [...tiers].sort(), name);
+    }
     await page.locator('#refLibraryBack').click();
     await page.locator('[data-collection="collection-vivid-stasis"]').click();
     for (const name of ['Fixations Toward the Stars', 'valor/starcross', 'STARGAZERS']) {
