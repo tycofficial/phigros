@@ -1,0 +1,4 @@
+# The resource manifest records exact byte lengths and hashes for static assets.
+assets/** -text
+# This checksum is published in the entry HTML.
+js/app.js text eol=lf
