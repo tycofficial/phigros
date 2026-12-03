@@ -1,20 +1,82 @@
-name: Approve the reviewed release-import workflow
+name: Verify offline shell upgrade
 on:
   push:
     branches: [qa/frame-acceptance-20261203]
 permissions:
-  actions: write
   contents: read
 jobs:
-  approve:
+  upgrade:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Verify workflow, repository, branch, and head before resuming
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          ref: e1333afea08685e608ce0af9a82bfef4f99438db
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install browser
         run: |
-          run=47086499267
-          repo=tycofficial/phigros
-          data="$(gh api "repos/$repo/actions/runs/$run")"
-          jq -e '.head_repository.full_name=="tycofficial/phigros" and .head_branch=="perf/chart-frame-work" and .head_sha=="e1333afea08685e608ce0af9a82bfef4f99438db" and .workflow_id==438394349 and .event=="pull_request"' <<<"$data"
-          gh api --method POST "repos/$repo/actions/runs/$run/approve"
+          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1 http-server@14.1.1
+          node "$RUNNER_TEMP/qa/node_modules/playwright/cli.js" install chromium
+      - name: Upgrade the same browser from pages-43 and reopen pages-44 offline
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          git fetch --depth=1 origin 257d30a342644678949917e853b2e518b47d5bc3
+          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
+          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const server=require('http-server').createServer({root:process.cwd(),cache:-1});
+          const {execFileSync}=require('node:child_process');
+          const fs=require('node:fs');
+          const assert=require('node:assert/strict');
+          const crypto=require('node:crypto');
+          const files=['index.html','sw.js','js/app.js'];
+          const old='tycphigros-app-pages-43', fresh='tycphigros-app-pages-44', media='tycphigros-4.0.1.2-stability-2';
+          function deploy(ref){
+            for(const file of files) fs.writeFileSync(file,execFileSync('git',['show',ref+':'+file],{maxBuffer:10*1024*1024}));
+          }
+          (async()=>{
+            let browser;
+            try {
+              deploy('257d30a342644678949917e853b2e518b47d5bc3');
+              await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+              const base='http://127.0.0.1:'+server.server.address().port+'/';
+              browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});
+              const context=await browser.newContext();
+              const page=await context.newPage();
+              page.on('console',m=>{if(m.type()==='error')console.log('console error',m.text().slice(0,250));});
+              page.on('pageerror',e=>console.log('pageerror',e.message));
+              page.on('requestfailed',r=>console.log('requestfailed',r.url(),r.failure()));
+              await page.goto(base,{waitUntil:'domcontentloaded'});
+              await page.waitForFunction(async old=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-43')&&navigator.serviceWorker.controller&&(await caches.keys()).includes(old),old);
+              await page.evaluate(async media=>{const cache=await caches.open(media);await cache.put('./qa-media-sentinel',new Response('preserved'));localStorage.setItem('qa-upgrade','preserved');},media);
+              deploy('e1333afea08685e608ce0af9a82bfef4f99438db');
+              await page.evaluate(async()=>{
+                const before=navigator.serviceWorker.controller;
+                const replaced=new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));
+                const reg=await navigator.serviceWorker.ready;await reg.update();
+                if(navigator.serviceWorker.controller===before)await replaced;
+              });
+              await page.waitForFunction(async({old,fresh})=>{const keys=await caches.keys();return keys.includes(fresh)&&!keys.includes(old);},{old,fresh},{timeout:60000});
+              await context.setOffline(true);
+              const response=await page.reload({waitUntil:'domcontentloaded'});
+              assert(response.fromServiceWorker());
+              console.log('offline navigation status',response.status(),(await response.text()).match(/<script id="phiBuildMetadata"[\s\S]+?<\/script>/)?.[0]);
+              console.log('offline state',await page.evaluate(async()=>({current:globalThis.PhiOfflineNext?.versions.runtime,controller:navigator.serviceWorker.controller?.scriptURL,caches:await caches.keys(),scripts:Array.from(document.scripts,s=>s.src).filter(Boolean),appCache:await (await caches.open('tycphigros-app-pages-44')).keys().then(items=>items.map(r=>r.url))})));
+              
+              await page.waitForFunction(()=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-44'));
+              const result=await page.evaluate(async({fresh,media})=>{
+                const cache=await caches.open(fresh);
+                const urls=[...new Set([...document.querySelectorAll('script[src],link[href]')].map(el=>el.src||el.href).filter(url=>/\/(js|css)\//.test(new URL(url).pathname)))];
+                const present=await Promise.all(urls.map(url=>cache.match(url)));
+                const app=await cache.match('./js/app.js?v=4.0.1.2-pages-44');
+                return {runtime:PhiOfflineNext.versions.runtime,entries:urls.length,complete:present.every(Boolean),versions:urls.every(url=>url.includes('pages-44')),media:await (await (await caches.open(media)).match('./qa-media-sentinel')).text(),storage:localStorage.getItem('qa-upgrade'),sha:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await app.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('')};
+              },{fresh,media});
+              assert.equal(result.complete,true);assert.equal(result.versions,true);assert(result.entries>=29);assert.equal(result.media,'preserved');assert.equal(result.storage,'preserved');assert.equal(result.sha,crypto.createHash('sha256').update(fs.readFileSync('js/app.js')).digest('hex'));
+              console.log(JSON.stringify(result));
+            } finally {if(browser)await browser.close();server.close();deploy('e1333afea08685e608ce0af9a82bfef4f99438db');}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
