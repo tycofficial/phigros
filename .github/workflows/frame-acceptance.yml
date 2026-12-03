@@ -1,0 +1,58 @@
+name: Verify frame-work candidate
+on:
+  push:
+    branches: [qa/frame-acceptance-20261203]
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c8a1aeff745c86aab0cc3c07ccf61aa8986cc45e
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install test browser
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1
+          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
+          node "$NODE_PATH/playwright/cli.js" install chromium
+          node -e "require('fs').appendFileSync(process.env.GITHUB_ENV,'NODE_PATH='+process.env.NODE_PATH+'\nCHROMIUM_PATH='+require('playwright').chromium.executablePath()+'\n')"
+      - name: Run Node and Chromium storage regressions
+        run: node --test tests/chapter8-session-integration.test.cjs tests/loading-pipeline.test.cjs tests/local-import-storage.test.cjs
+  gameplay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c8a1aeff745c86aab0cc3c07ccf61aa8986cc45e
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install and run Chromium against a Range-capable host
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1 http-server@14.1.1
+          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
+          node "$NODE_PATH/playwright/cli.js" install chromium
+          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
+          node "$NODE_PATH/http-server/bin/http-server" . -p 8080 -a 127.0.0.1 -c-1 > "$RUNNER_TEMP/qa-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for n in {1..30}; do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
+          node scripts/verify-published-browser.cjs http://127.0.0.1:8080/ work/deployment/browser
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gameplay-${{ matrix.os }}
+          path: work/deployment/browser/
+          retention-days: 7
