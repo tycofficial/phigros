@@ -1,2 +1,4 @@
 # The release manifest verifies the exact bytes served by a checkout.
 /assets/packs/core/info.yml text eol=lf
+# The entry metadata includes the SHA-256 of the shipped application.
+/js/app.js text eol=lf

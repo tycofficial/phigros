@@ -64,3 +64,53 @@ test('externalized thumbnails and deferred metadata are local and present',()=>{
   }
   for(const [,path] of html.matchAll(/data-src="(\.\/assets\/[^"]+)"/g))assert(fs.statSync(path).size>0);
 });
+
+test('hold culling matches exhaustive selection and paint order across seeks and scroll reversals',()=>{
+  for(const kind of ['pgr','rpe']){
+    const {probe}=fixture({noteSpeedScale:1,NOTE_THICKNESS_RATIO:.135,HYPER120_SPATIAL_MARGIN:.12});
+    const line={id:0}, notes=Array.from({length:257},(_,i)=>{
+      const time=i*.125, floor=i<160?i/3:(320-i)/3;
+      return {id:i,type:3,time,end:time+(i%35===0?12:.6),floor,
+        endFloor:floor+(i%6===0?-3:2),sourceSpeed:i%7===0?-2:2,
+        _speedN:i%19===0?0:i%5===0?-1.5:2,yOffset:i%3===0?90:-18,
+        fake:i%9===0,state:i%11===0?1:0,nativeHoldHidden:i%47===0};
+    });
+    notes[22].floor=NaN;
+    const layers=[null,[],[],[],[]], pos={cx:120,cy:160,cur:0};
+    Object.assign(probe,{chart:{kind,lines:[line]},frameLines:[pos],frameRenderLayers:layers,
+      frameRenderBucket:{layers},noteItems:notes.map(n=>({L:line,n})),noteWidth:50,
+      visibleLogicalBounds:{left:0,right:probe.w,top:0,bottom:probe.h}});
+    probe.buildRenderBuckets();
+    const distance=(Math.hypot(probe.w-pos.cx,probe.h-pos.cy)+75)/(probe.h*.34)+.12;
+    for(const t of [0,15,4,32,19,1.25,31.999999,50]){
+      for(const cur of [-2,12,49,200]){
+        pos.cur=cur;
+        const expected=notes.filter(n=>{
+          if(n.nativeHoldHidden||((n.state===1||n.fake)&&t>=n.end))return false;
+          if(t>=n.time-1e-6&&t<n.end+.16)return true;
+          const shift=n.yOffset/(900*.34),start=n.floor+shift,
+            end=(kind==='pgr'?n.floor+(n.end-n.time)*Math.abs(n.sourceSpeed):n.endFloor)+shift;
+          const span=distance/Math.max(1e-9,Math.abs(n._speedN));
+          return Math.min(start,end)<=cur+span&&Math.max(start,end)>=cur-span;
+        }).map(n=>n.id);
+        assert.deepEqual(Array.from(probe.renderBucketAt(t).layers[3],item=>item.n.id),expected);
+      }
+    }
+  }
+});
+
+test('constant and linear event shortcuts preserve trims, Bezier curves and event boundaries',()=>{
+  const source=fs.readFileSync('js/app.js','utf8');
+  const context=vm.createContext({clamp:(v,lo,hi)=>Math.max(lo,Math.min(hi,v))});
+  vm.runInContext(source.slice(source.indexOf('  function ease(id, t)'),source.indexOf('  function rpeLayerValueFast'))+
+    '\nglobalThis.sample=eventValueFast;globalThis.bezier=cubicBezierProgress;',context);
+  const events=[{st:1,et:3,a:4,b:14,ease:1,easingLeft:.28,easingRight:.91},
+    {st:3,et:4,a:9,b:9,ease:5},{st:4,et:5,a:8,b:24,ease:1,bezier:1,bezierPoints:[.1,.8,.6,.9]}];
+  assert.equal(context.sample(events,.9,71),71);
+  assert.equal(context.sample(events,1.5),6.5);
+  assert.equal(context.sample(events,3),9);
+  assert.equal(context.sample(events,3.5),9);
+  assert.equal(context.sample(events,4.25),8+16*context.bezier(events[2].bezierPoints,.25));
+  assert.equal(context.sample(events,5),24);
+  assert.equal(context.sample(events,2),9);
+});
