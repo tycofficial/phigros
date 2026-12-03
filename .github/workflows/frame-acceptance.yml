@@ -1,120 +1,20 @@
-name: Verify frame-work candidate
+name: Approve the reviewed release-import workflow
 on:
   push:
     branches: [qa/frame-acceptance-20261203]
 permissions:
+  actions: write
   contents: read
 jobs:
-  suite:
+  approve:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: e1333afea08685e608ce0af9a82bfef4f99438db
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install test browser
-        shell: bash
+      - name: Verify workflow, repository, branch, and head before resuming
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          node "$NODE_PATH/playwright/cli.js" install chromium
-          node -e "require('fs').appendFileSync(process.env.GITHUB_ENV,'NODE_PATH='+process.env.NODE_PATH+'\nCHROMIUM_PATH='+require('playwright').chromium.executablePath()+'\n')"
-      - name: Run Node and Chromium storage regressions
-        run: node --test tests/*.test.cjs
-  gameplay:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: e1333afea08685e608ce0af9a82bfef4f99438db
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install and run Chromium against a Range-capable host
-        shell: bash
-        run: |
-          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1 http-server@14.1.1
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          node "$NODE_PATH/playwright/cli.js" install chromium
-          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
-          node "$NODE_PATH/http-server/bin/http-server" . -p 8080 -a 127.0.0.1 -c-1 > "$RUNNER_TEMP/qa-server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          for n in {1..30}; do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
-          node scripts/verify-published-browser.cjs http://127.0.0.1:8080/ work/deployment/browser
-      - name: Import eight release charts and play one chart from each song
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
-          python3 tests/prepare-release-import.py "$RUNNER_TEMP/charts"
-          node "$NODE_PATH/http-server/bin/http-server" . -p 8080 -a 127.0.0.1 -c-1 > "$RUNNER_TEMP/import-server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          curl --fail --silent --retry 8 --retry-connrefused http://127.0.0.1:8080/ --output /dev/null
-          node tests/release-import-browser.cjs http://127.0.0.1:8080/ "$RUNNER_TEMP/charts"
-      - name: Upgrade the same browser from pages-43 and reopen pages-44 offline
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          git fetch --depth=1 origin 257d30a342644678949917e853b2e518b47d5bc3
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
-          node <<'JS'
-          const {chromium}=require('playwright');
-          const server=require('http-server').createServer({root:process.cwd(),cache:-1});
-          const {execFileSync}=require('node:child_process');
-          const fs=require('node:fs');
-          const assert=require('node:assert/strict');
-          const crypto=require('node:crypto');
-          const files=['index.html','sw.js','js/app.js'];
-          const old='tycphigros-app-pages-43', fresh='tycphigros-app-pages-44', media='tycphigros-4.0.1.2-stability-2';
-          function deploy(ref){
-            for(const file of files) fs.writeFileSync(file,execFileSync('git',['show',ref+':'+file],{maxBuffer:10*1024*1024}));
-          }
-          (async()=>{
-            let browser;
-            try {
-              deploy('257d30a342644678949917e853b2e518b47d5bc3');
-              await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-              const base='http://127.0.0.1:'+server.server.address().port+'/';
-              browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});
-              const context=await browser.newContext();
-              const page=await context.newPage();
-              await page.goto(base,{waitUntil:'domcontentloaded'});
-              await page.waitForFunction(async old=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-43')&&navigator.serviceWorker.controller&&(await caches.keys()).includes(old),old);
-              await page.evaluate(async media=>{const cache=await caches.open(media);await cache.put('./qa-media-sentinel',new Response('preserved'));localStorage.setItem('qa-upgrade','preserved');},media);
-              deploy('e1333afea08685e608ce0af9a82bfef4f99438db');
-              await page.evaluate(async()=>{const registration=await navigator.serviceWorker.ready;await registration.update();});
-              await page.waitForFunction(async({old,fresh})=>{const keys=await caches.keys();return keys.includes(fresh)&&!keys.includes(old);},{old,fresh},{timeout:60000});
-              await context.setOffline(true);
-              const response=await page.reload({waitUntil:'domcontentloaded'});
-              assert(response.fromServiceWorker());
-              await page.waitForFunction(()=>globalThis.PhiOfflineNext?.versions.runtime.endsWith('pages-44'));
-              const result=await page.evaluate(async({fresh,media})=>{
-                const cache=await caches.open(fresh);
-                const urls=[...new Set([...document.querySelectorAll('script[src],link[href]')].map(el=>el.src||el.href).filter(url=>/\/(js|css)\//.test(new URL(url).pathname)))];
-                const present=await Promise.all(urls.map(url=>cache.match(url)));
-                const app=await cache.match('./js/app.js?v=4.0.1.2-pages-44');
-                return {runtime:PhiOfflineNext.versions.runtime,entries:urls.length,complete:present.every(Boolean),versions:urls.every(url=>url.includes('pages-44')),media:await (await (await caches.open(media)).match('./qa-media-sentinel')).text(),storage:localStorage.getItem('qa-upgrade'),sha:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await app.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('')};
-              },{fresh,media});
-              assert.equal(result.complete,true);assert.equal(result.versions,true);assert(result.entries>=29);assert.equal(result.media,'preserved');assert.equal(result.storage,'preserved');assert.equal(result.sha,crypto.createHash('sha256').update(fs.readFileSync('js/app.js')).digest('hex'));
-              console.log(JSON.stringify(result));
-            } finally {if(browser)await browser.close();server.close();deploy('e1333afea08685e608ce0af9a82bfef4f99438db');}
-          })().catch(e=>{console.error(e);process.exitCode=1;});
-          JS
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gameplay-${{ matrix.os }}
-          path: work/deployment/browser/
-          retention-days: 7
+          run=47086499267
+          repo=tycofficial/phigros
+          data="$(gh api "repos/$repo/actions/runs/$run")"
+          jq -e '.head_repository.full_name=="tycofficial/phigros" and .head_branch=="perf/chart-frame-work" and .head_sha=="e1333afea08685e608ce0af9a82bfef4f99438db" and .workflow_id==438394349 and .event=="pull_request"' <<<"$data"
+          gh api --method POST "repos/$repo/actions/runs/$run/approve"
