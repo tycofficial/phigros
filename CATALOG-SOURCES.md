@@ -1,6 +1,20 @@
 # 曲库来源与覆盖范围
 
-核对日期：2026-10-26。所有来源固定至下列提交；“4.0.1.2”是资源仓库 `info/version.txt` 的版本标记，不据此保证它是官方最新发行版，也不代表所有历史版本资源均在其中。
+## 4.1.0.1 曲库更新
+
+截至 2026-12-02，TapTap 的当前版本是 4.1.0.1（构建 162，11 月 24 日）。11 月 20 日的 4.1.0 新增了下列曲目或难度，另将 Fixations Toward the Stars 和 valor/starcross 迁入 vivid/stasis 精选集。[鸽游版本记录](https://www.taptap.cn/app/165287/all-info)
+
+| 精选集 | 曲目 | 本次新增难度 |
+| --- | --- | --- |
+| vivid/stasis | STARGAZERS · proxime() | EZ、HD、IN、AT |
+| TAKUMI³ | OMG · Dopam!ne vs zEnsEn | EZ、HD、IN |
+| Rotaeno | Inverted World · ARForest | AT |
+
+在章节页打开「4.1.0.1 更新曲目」，选择曲名，然后一起选择本机的 JSON 谱面与对应音频，也可以选择包含这些文件的 ZIP／PEZ。被识别的难度会出现在更新曲目、对应精选集和本地导入页，沿用本机谱面存储与成绩。按钮会列出尚需导入的难度。本次更新分发曲目信息与文件指纹，音乐、曲绘和新谱面由玩家本机提供。
+
+乐曲定数、作者署名来自固定的[信息分支](https://github.com/7aGiven/Phigros_Resource/tree/7573969f0235df1d460894518744815cde2d1024)。曲谱识别采用八份参考 JSON 经现有导入器规范化后的 SHA-256，保留重新排版及改名文件的识别能力。[与旧版的谱面差异](https://github.com/7aGiven/Phigros_Resource/compare/5d40bfdf05bee53f5107a6ea5620ca0e953de815...f4540e2070bf2424218d473a0352f6f717ceba70)
+
+下列 4.0.1.2 内置和联网资源在 2026-10-26 核对。
 
 ## 普通曲目、谱面与媒体
 

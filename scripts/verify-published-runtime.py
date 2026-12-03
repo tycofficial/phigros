@@ -12,6 +12,7 @@ import urllib.request
 
 FILES = (
     'index.html', 'sw.js', 'css/style.css', 'css/interactive-replay.css',
+    'css/catalog.css', 'js/catalog-runtime.js', 'js/resource-transfer.js',
     'js/hosted-media.js', 'js/app.js', 'js/loading-presentation.js', 'js/course-mode.js', 'js/interactive-replay.js',
 )
 

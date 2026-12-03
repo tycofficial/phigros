@@ -66,7 +66,11 @@
                 chunks.push(part.value);count+=part.value.byteLength;report(part.value.byteLength);}
             }else{const part=new Uint8Array(await response.arrayBuffer());chunks.push(part);count=part.length;report(count);}
             const wanted=partial?Math.min(end,total-1)-start+1:total;
-            if(wanted&&count!==wanted)throw Error('资源传输中断');
+            if(wanted&&count!==wanted){
+              const wholeResponse=!partial&&response.headers.has('Content-Length')&&count===length&&!response.headers.get('Content-Encoding');
+              if(count>wanted||wholeResponse)throw permanent(`资源长度与清单不一致（${count}/${wanted}）：${path}`);
+              throw Error('资源传输中断');
+            }
           }catch(error){report(-count);throw error;}
           const bytes=new Uint8Array(count);let at=0;
           for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}
