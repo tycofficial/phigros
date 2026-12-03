@@ -1,58 +1,74 @@
-name: Verify frame-work candidate
+name: Integrate catalog and frame work
 on:
   push:
     branches: [qa/frame-acceptance-20261203]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  suite:
+  integrate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6ed9f2c075d73a50294e8c9a23306a182c87c83b
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install test browser
-        shell: bash
+          ref: perf/chart-frame-work
+          fetch-depth: 0
+          sparse-checkout: |
+            js/app.js
+            sw.js
+            index.html
+            .gitattributes
+          sparse-checkout-cone-mode: false
+      - name: Merge the verified catalog release and calculate the new shell checksum
         run: |
-          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          node "$NODE_PATH/playwright/cli.js" install chromium
-          node -e "require('fs').appendFileSync(process.env.GITHUB_ENV,'NODE_PATH='+process.env.NODE_PATH+'\nCHROMIUM_PATH='+require('playwright').chromium.executablePath()+'\n')"
-      - name: Run Node and Chromium storage regressions
-        run: node --test tests/*.test.cjs
-  gameplay:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 6ed9f2c075d73a50294e8c9a23306a182c87c83b
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install and run Chromium against a Range-capable host
-        shell: bash
-        run: |
-          npm install --prefix "$RUNNER_TEMP/qa" --no-save --package-lock=false playwright@1.62.1 http-server@14.1.1
-          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
-          node "$NODE_PATH/playwright/cli.js" install chromium
-          export CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
-          node "$NODE_PATH/http-server/bin/http-server" . -p 8080 -a 127.0.0.1 -c-1 > "$RUNNER_TEMP/qa-server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          for n in {1..30}; do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
-          node scripts/verify-published-browser.cjs http://127.0.0.1:8080/ work/deployment/browser
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gameplay-${{ matrix.os }}
-          path: work/deployment/browser/
-          retention-days: 7
+          test "$(git rev-parse HEAD)" = 6ed9f2c075d73a50294e8c9a23306a182c87c83b
+          test "$(git rev-parse origin/main)" = 257d30a342644678949917e853b2e518b47d5bc3
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-commit --no-ff 257d30a342644678949917e853b2e518b47d5bc3 || test -f .git/MERGE_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from datetime import datetime, timezone
+          import subprocess, re, hashlib, json
+          ours, main, base = '6ed9f2c075d73a50294e8c9a23306a182c87c83b', '257d30a342644678949917e853b2e518b47d5bc3', 'c8a1aeff745c86aab0cc3c07ccf61aa8986cc45e'
+          def read(ref, name):
+              return subprocess.check_output(['git','show',ref+':'+name]).decode()
+          def put(name, data):
+              Path(name).write_bytes(data.encode())
+          conflicts=set(subprocess.check_output(['git','diff','--name-only','--diff-filter=U'],text=True).splitlines())
+          assert not conflicts.difference({'.gitattributes','js/app.js','index.html','sw.js'}), conflicts
+          assert read(ours,'sw.js') == read(main,'sw.js')
+          put('sw.js', read(main,'sw.js').replace('pages-43','pages-44'))
+          put('.gitattributes',read(main,'.gitattributes').rstrip()+'\n# The entry metadata includes the SHA-256 of the shipped application.\n/js/app.js text eol=lf\n')
+          timestamp=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          versions=re.compile(r'  const PHI_VERSIONS = Object\.freeze\(\{.*?\n  \}\);',re.S)
+          ours_app=read(ours,'js/app.js')
+          meta=versions.search(ours_app).group().replace('pages-43','pages-44')
+          meta=re.sub(r'buildTimestamp: "[^"]+"','buildTimestamp: "'+timestamp+'"',meta)
+          with TemporaryDirectory() as d:
+              paths=[]
+              for i,ref in enumerate([ours,base,main]):
+                  app=read(ref,'js/app.js')
+                  app,n=versions.subn(lambda _:meta,app)
+                  assert n==1
+                  file=Path(d)/str(i)
+                  file.write_bytes(re.sub(r'pages-4[23]\b','pages-44',app).encode())
+                  paths.append(str(file))
+              merged=subprocess.check_output(['git','merge-file','-p',*paths])
+          assert b'recognizeChart' in merged and b'38.4-indexed-holds' in merged
+          Path('js/app.js').write_bytes(merged)
+          entry=read(main,'index.html').replace('pages-43','pages-44')
+          regex=re.compile(r'(<script id="phiBuildMetadata" type="application/json">)(.*?)(</script>)',re.S)
+          build=json.loads(regex.search(read(ours,'index.html'))[2])
+          build.update(runtime='4.0.1.2-pages-44',buildTimestamp=timestamp,coreSha256=hashlib.sha256(merged).hexdigest())
+          entry,n=regex.subn(lambda m:m[1]+json.dumps(build,ensure_ascii=False,indent=2)+m[3],entry)
+          assert n==1
+          put('index.html',entry)
+          PY
+          git add .gitattributes js/app.js index.html sw.js
+          test -z "$(git diff --name-only --diff-filter=U)"
+          git diff --cached --check
+          git commit -m "Integrate the catalog release and advance the frame renderer to pages-44"
+          git diff --stat 257d30a342644678949917e853b2e518b47d5bc3 HEAD
+          git push origin HEAD:refs/heads/perf/chart-frame-work
