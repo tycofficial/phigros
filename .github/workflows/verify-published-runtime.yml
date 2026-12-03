@@ -39,6 +39,7 @@ jobs:
       - name: Check actual original URL and gameplay
         run: node scripts/verify-published-browser.cjs https://tycofficial.github.io/phigros/ work/deployment/browser
       - name: Check all eight new imports on the public site
+        shell: bash
         run: |
           python3 tests/prepare-release-import.py "$RUNNER_TEMP/release-charts"
           node tests/release-import-browser.cjs https://tycofficial.github.io/phigros/ "$RUNNER_TEMP/release-charts" | tee work/deployment/release-imports.log
